@@ -1,0 +1,14 @@
+CHANGE EXPLANATIONS:
+1. Added Source_System and Source_ID_Mapping tables:
+    All four sources use primary keys at 1 
+    
+    assign surrogate keys for traceability without altering the 17
+    Phase 1 tables.
+
+2. Added Uncertain_Patient_Match table:
+    Patients having the same full name and birthday across
+    all sources but having different health_insurance_num values cannot be merged
+    safely
+   
+    matches are kept as separate Patient rows and
+    logged in Uncertain_Patient_Match for separate review.
