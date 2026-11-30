@@ -1126,6 +1126,24 @@ admission_source_mappings = {
 for table_name, config in admission_source_mappings.items():
     apply_category_mapping(table_name, config["column"], "admission_source_canonical", config["map"], "unknown_admission_source")
 
+# Admission arrival conditions
+arrival_condition_map = {
+    "CRITICAL": "Critical",
+    "SERIOUS": "Serious",
+    "FAIR": "Fair",
+    "STABLE": "Stable",
+}
+for table_name, column in [
+    ("A_ADMISSIONS", "ConditionOnArrival"),
+    ("B_episodes", "condition_on_arrival"),
+    ("C_admission", "conditionOnArrival"),
+    ("D_encounters", "conditionOnArrival"),
+]:
+    apply_category_mapping(
+        table_name, column, "condition_on_arrival_canonical",
+        arrival_condition_map, "unknown_arrival_condition",
+    )
+
 # Triage priorities
 triage_priority_mappings = {
     "A_TRIAGE": {"column": "TriageLevel", "map": {"LOW": "Low", "MEDIUM": "Medium", "HIGH": "High"}},
@@ -1238,6 +1256,23 @@ for table_name, col in [
     ("D_imaging", "examStatus"), ("D_labResults", "examStatus"),
 ]:
     apply_category_mapping(table_name, col, "exam_status_canonical", exam_status_map, "unknown_exam_status")
+
+radiology_exam_type_map = {
+    "CT": "CT",
+    "MRI": "MRI",
+    "X-RAY": "X-Ray",
+    "ULTRASOUND": "Ultrasound",
+}
+for table_name, column in [
+    ("A_RAD_EXAMS", "ExamType"),
+    ("B_imaging", "exam_type"),
+    ("C_imaging", "examType"),
+    ("D_imaging", "examType"),
+]:
+    apply_category_mapping(
+        table_name, column, "exam_type_canonical",
+        radiology_exam_type_map, "unknown_radiology_exam_type",
+    )
 
 # quarantining records that have unresolved required clinical categories
 category_quarantine_tables = {}
@@ -2262,6 +2297,161 @@ for table_name, row_indexes in chronology_invalid_rows.items():
 
 # Rerun Step 7 reference checks so children of chronology-quarantined parents are also quarantined.
 enforce_references()
+
+# Quarantine admissions that still violate required cross-entity integrity rules.
+admission_integrity_rules = [
+    {
+        "admissions": "A_ADMISSIONS", "admission_id": "AdmitID",
+        "patient_id": "PatID", "discharge_time": "DischDT",
+        "diagnoses": "A_DIAGNOSES", "diagnosis_admission_id": "AdmitID",
+        "discharges": "A_DISCHARGES", "discharge_admission_id": "AdmitID",
+        "patients": "A_PATIENTS", "patient_key": "PatID",
+    },
+    {
+        "admissions": "B_episodes", "admission_id": "episode_no",
+        "patient_id": "patient_no", "discharge_time": "episode_end",
+        "diagnoses": "B_diagnoses", "diagnosis_admission_id": "episode_no",
+        "discharges": "B_discharges", "discharge_admission_id": "episode_no",
+        "patients": "B_patients", "patient_key": "patient_no",
+    },
+    {
+        "admissions": "C_admission", "admission_id": "aid",
+        "patient_id": "pid", "discharge_time": "dischargeTime",
+        "diagnoses": "C_diagnosis", "diagnosis_admission_id": "aid",
+        "discharges": "C_discharge", "discharge_admission_id": "aid",
+        "patients": "C_patient", "patient_key": "pid",
+    },
+    {
+        "admissions": "D_encounters", "admission_id": "encounterId",
+        "patient_id": "patientRef", "discharge_time": "dischargedAt",
+        "diagnoses": "D_diagnoses", "diagnosis_admission_id": "encounterId",
+        "discharges": "D_discharge", "discharge_admission_id": "encounterId",
+        "patients": "D_patients", "patient_key": "patientRef",
+    },
+]
+completed_admission_statuses = {"Discharged", "Transferred", "Deceased"}
+admission_integrity_flags = []
+admission_integrity_invalid_rows = {}
+
+for rule in admission_integrity_rules:
+    admissions = cleaned_tables[rule["admissions"]]
+    diagnoses = cleaned_tables[rule["diagnoses"]]
+    discharges = cleaned_tables[rule["discharges"]]
+    patients = cleaned_tables[rule["patients"]]
+
+    diagnosis_types_by_admission = {}
+    for _, diagnosis in diagnoses.iterrows():
+        admission_key = reference_key(
+            diagnosis[rule["diagnosis_admission_id"]], numeric_id=True
+        )
+        if admission_key is not None:
+            diagnosis_types_by_admission.setdefault(admission_key, set()).add(
+                diagnosis["diagnosis_type_canonical"]
+            )
+
+    discharge_conditions_by_admission = {}
+    for _, discharge in discharges.iterrows():
+        admission_key = reference_key(
+            discharge[rule["discharge_admission_id"]], numeric_id=True
+        )
+        if admission_key is not None:
+            discharge_conditions_by_admission.setdefault(admission_key, []).append(
+                discharge["condition_at_discharge_canonical"]
+            )
+
+    patient_status_by_id = {}
+    for _, patient in patients.iterrows():
+        patient_key = reference_key(
+            patient[rule["patient_key"]],
+            numeric_id=rule["patient_key"] != "patientRef",
+        )
+        if patient_key is not None:
+            patient_status_by_id[patient_key] = patient["life_status_canonical"]
+
+    for row_index, admission in admissions.iterrows():
+        admission_key = reference_key(
+            admission[rule["admission_id"]], numeric_id=True
+        )
+        patient_key = reference_key(
+            admission[rule["patient_id"]],
+            numeric_id=rule["patient_id"] != "patientRef",
+        )
+        status = admission["admission_status_canonical"]
+        reasons = []
+
+        if status in completed_admission_statuses:
+            if "Primary" not in diagnosis_types_by_admission.get(admission_key, set()):
+                reasons.append("Completed admission has no primary diagnosis")
+            if pd.isna(admission[rule["discharge_time"]]):
+                reasons.append("Completed admission has no discharge time")
+        elif status == "Admitted" and not pd.isna(admission[rule["discharge_time"]]):
+            reasons.append("Admitted status conflicts with a discharge time")
+
+        if status == "Deceased":
+            patient_status = patient_status_by_id.get(patient_key)
+            if patient_status != "Deceased":
+                reasons.append("Deceased admission belongs to a non-deceased patient")
+
+        for condition in discharge_conditions_by_admission.get(admission_key, []):
+            if pd.isna(condition):
+                continue
+            if (condition == "Deceased") != (status == "Deceased"):
+                reasons.append(
+                    "Discharge condition conflicts with admission status"
+                )
+                break
+
+        if reasons:
+            record_id = admission[rule["admission_id"]]
+            for reason in reasons:
+                admission_integrity_flags.append({
+                    "table": rule["admissions"],
+                    "row_index": row_index,
+                    "record_id": record_id,
+                    "reason": reason,
+                })
+            admission_integrity_invalid_rows.setdefault(
+                rule["admissions"], set()
+            ).add(row_index)
+
+admission_integrity_quarantine_tables = {}
+for table_name, row_indexes in admission_integrity_invalid_rows.items():
+    rows = cleaned_tables[table_name].loc[sorted(row_indexes)].copy()
+    reason_by_index = {}
+    for row_index in row_indexes:
+        reason_by_index[row_index] = "; ".join(
+            flag["reason"]
+            for flag in admission_integrity_flags
+            if flag["table"] == table_name and flag["row_index"] == row_index
+        )
+    rows["quarantine_step"] = "9_admission_integrity"
+    rows["quarantine_reason"] = [
+        reason_by_index[row_index] for row_index in rows.index
+    ]
+    admission_integrity_quarantine_tables[table_name] = rows
+    cleaned_tables[table_name] = cleaned_tables[table_name].drop(
+        index=list(row_indexes)
+    )
+
+if admission_integrity_quarantine_tables:
+    enforce_references()
+
+print("\nAdmission integrity summary:")
+print("Rule violations:", len(admission_integrity_flags))
+print(
+    "Admissions quarantined:",
+    sum(len(rows) for rows in admission_integrity_quarantine_tables.values()),
+)
+if admission_integrity_flags:
+    print(
+        pd.DataFrame(admission_integrity_flags)
+        .groupby("reason")
+        .size()
+        .rename("count")
+        .reset_index()
+        .to_string(index=False)
+    )
+
 reference_quarantine_tables = {
     table_name: pd.concat(parts)
     for table_name, parts in _quarantine_parts.items()
@@ -2702,7 +2892,7 @@ for source, table, id_col, patient_col, doctor_col, admit_col, reason_col, insur
         "admission_source_canonical": "admission_source",
         reason_col: "reason",
         insurance_col: "insurance_info",
-        arrival_cond_col: "condition_on_arrival",
+        "condition_on_arrival_canonical": "condition_on_arrival",
         "admission_status_canonical": "admission_status",
     })
     df["source_code"] = source
@@ -2965,7 +3155,7 @@ for source, table, id_col, admit_id_col, exam_type_col, order_col, date_col, bod
 ]:
     raw_df = cleaned_tables[table]
     df = selectAndRename(raw_df, {
-        exam_type_col: "exam_type",
+        "exam_type_canonical": "exam_type",
         body_area_col: "body_area",
         "exam_status_canonical": "exam_status",
         image_col: "image_link",
