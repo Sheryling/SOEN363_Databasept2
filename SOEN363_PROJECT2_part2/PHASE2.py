@@ -2151,10 +2151,15 @@ related_time_rules = [
     ("C_imaging", "examDatetime", "aid", "C_admission", "aid", "dischargeTime", "after", "Radiology exam occurs after discharge"),
     ("D_imaging", "examDatetime", "encounterId", "D_encounters", "encounterId", "dischargedAt", "after", "Radiology exam occurs after discharge"),
 
+    # Unit stays must occur within their admission period.
     ("A_UNIT_STAYS", "InDT", "AdmitID", "A_ADMISSIONS", "AdmitID", "AdmitDT", "before", "Unit entry precedes admission"),
     ("B_ward_stays", "ward_in", "episode_no", "B_episodes", "episode_no", "episode_start", "before", "Unit entry precedes admission"),
     ("C_wardStay", "inTime", "aid", "C_admission", "aid", "admitTime", "before", "Unit entry precedes admission"),
     ("D_movements", "inAt", "encounterId", "D_encounters", "encounterId", "admittedAt", "before", "Unit entry precedes admission"),
+    ("A_UNIT_STAYS", "InDT", "AdmitID", "A_ADMISSIONS", "AdmitID", "DischDT", "after", "Unit entry occurs after discharge"),
+    ("B_ward_stays", "ward_in", "episode_no", "B_episodes", "episode_no", "episode_end", "after", "Unit entry occurs after discharge"),
+    ("C_wardStay", "inTime", "aid", "C_admission", "aid", "dischargeTime", "after", "Unit entry occurs after discharge"),
+    ("D_movements", "inAt", "encounterId", "D_encounters", "encounterId", "dischargedAt", "after", "Unit entry occurs after discharge"),
     ("A_UNIT_STAYS", "OutDT", "AdmitID", "A_ADMISSIONS", "AdmitID", "DischDT", "after", "Unit exit occurs after discharge"),
     ("B_ward_stays", "ward_out", "episode_no", "B_episodes", "episode_no", "episode_end", "after", "Unit exit occurs after discharge"),
     ("C_wardStay", "outTime", "aid", "C_admission", "aid", "dischargeTime", "after", "Unit exit occurs after discharge"),
