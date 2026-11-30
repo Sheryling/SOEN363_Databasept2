@@ -13,41 +13,13 @@ Surgeries happen during the admission : PASS
 Radiology exams happen during the admission : PASS
 Diagnostic exams happen during the admission : PASS
 Unit stays happen during the admission : PASS
-Completed admissions have a primary diagnosis : FAIL, 47 rows
-   admission_id
-0            38
-1            54
-2            61
-Completed admissions have a discharge time : FAIL, 10 rows
-   admission_id
-0            57
-1           266
-2           573
-Admitted patients have no discharge time : FAIL, 8 rows
-   admission_id
-0           222
-1           422
-2           667
+Completed admissions have a primary diagnosis : PASS
+Completed admissions have a discharge time : PASS
+Admitted patients have no discharge time : PASS
 Admitted patients have no discharge record : PASS
-Discharge condition 'Deceased' matches admission status : FAIL, 3 rows
-   admission_id
-0           688
-1          1249
-2          1595
-Deceased admissions belong to deceased patients : FAIL, 4 rows
-   admission_id
-0           106
-1           688
-2          1085
-condition_on_arrival uses a standard label : FAIL, 901 rows
-   admission_id
-0             1
-1             2
-2             3
-Radiology exam_type uses a standard label : FAIL, 499 rows
-   exam_id
-0        2
-1        3
-2        4
+Discharge condition 'Deceased' matches admission status : PASS
+Deceased admissions belong to deceased patients : PASS
+condition_on_arrival uses a standard label : PASS
+Radiology exam_type uses a standard label : PASS
 
-Checks failed: 7
+Checks failed: 0
