@@ -2362,38 +2362,39 @@ for table_name, columns in date_time_columns.items():
         break
 
 
-# ============================================================
-#       TASK 3: INTEGRATE THE SOURCES AND REFINE THE SCHEMA
-# ============================================================
+#   TASK 3: 
 
-SOURCE_METADATA = [
+SOURCES = [
     {"source_code": "A", "continent": "North America"},
     {"source_code": "B", "continent": "Europe"},
     {"source_code": "C", "continent": "Asia"},
     {"source_code": "D", "continent": "Africa"},
 ]
 
-# getvalue of row[col]  
-def getVal(row, col):
-    v = row[col] if col in row.index else pd.NA
-    return None if pd.isna(v) else v
+# swap missing values to None
+def cleanVal(value):
+    return None if pd.isna(value) else value
 
-# Make sure the time value follows the proper format
+def selectAndRename(raw_df, col_map):
+    present = {src_col: dst_col for src_col, dst_col in col_map.items() if src_col in raw_df.columns}
+    df = raw_df[list(present.keys())].rename(columns=present).copy()
+    for dst_col in col_map.values():
+        if dst_col not in df.columns:
+            df[dst_col] = None
+        else:
+            df[dst_col] = df[dst_col].apply(cleanVal)
+    return df
+
+# make sure the date/time values follow the proper format
 def formatDate(value):
     if pd.isna(value):
         return None
-    ts = pd.Timestamp(value)
-    if ts.tzinfo is not None:
-        ts = ts.tz_convert(None)
-    return ts.strftime("%Y-%m-%d")
+    return value.strftime("%Y-%m-%d")
 
 def formatDateTime(value):
     if pd.isna(value):
         return None
-    ts = pd.Timestamp(value)
-    if ts.tzinfo is not None:
-        ts = ts.tz_convert(None)
-    return ts.strftime("%Y-%m-%d %H:%M:%S")
+    return value.strftime("%Y-%m-%d %H:%M:%S")
 
 def normalizePersonName(raw_name, source):
     if pd.isna(raw_name):
@@ -2407,132 +2408,157 @@ def normalizePersonName(raw_name, source):
 def nameKey(name):
     return re.sub(r"\s+", " ", str(name).strip().lower()) if name else ""
 
-def sourceIdStr(value, numeric):
+def sourceIdStr(value, numeric=True):
+    if pd.isna(value):
+        return None
     k = reference_key(value, numeric_id=numeric)
     return k if k is not None else str(value).strip()
 
-# track old -> new IDs so nothing breaks
-global_id_maps = {
-    "Healthcare_Professional": {},
-    "Unit": {},
-    "ICD9_Code": {},
-    "Patient": {},
-    "Admission": {},
-    "TriageAssessment": {},
-    "ClinicalNote": {},
-    "Diagnosis": {},
-    "SurgicalProcedure": {},
-    "DischargeRecord": {},
-    "DiagnosticOrder": {},
-    "RadiologyExamination": {},
-    "RadiologyReport": {},
-    "DiagnosticExamination": {},
-    "UnitStay": {},
-    "CriticalCareRecord": {},
-    "GeneralWardRecord": {},
-}
-identifier_mapping_rows = []
-uncertain_patient_matches = []
+# track old new IDs 
+id_lookups = {}
+mapping_frames = []
 
+def registerIds(df, entity_name, pk_col):
+    df[pk_col] = list(range(1, len(df) + 1))
 
-def recordMapping(entity_name, source_code, original_id, global_id):
-    identifier_mapping_rows.append({
-        "mapping_id": len(identifier_mapping_rows) + 1,
-        "entity_name": entity_name,
-        "source_code": source_code,
-        "original_source_id": str(original_id),
-        "global_id": str(global_id),
+    lookup = df[["source_code", "original_source_id", pk_col]].drop_duplicates(
+        subset=["source_code", "original_source_id"]
+    ).rename(columns={pk_col: "mapped_id"})
+    id_lookups[entity_name] = lookup
+
+    mapping_part = df[["source_code", "original_source_id", pk_col]].rename(
+        columns={pk_col: "global_id"}
+    )
+    mapping_part["entity_name"] = entity_name
+    mapping_part["global_id"] = mapping_part["global_id"].astype(str)
+    mapping_frames.append(
+        mapping_part[["entity_name", "source_code", "original_source_id", "global_id"]]
+    )
+
+    return df.drop(["source_code", "original_source_id"], axis=1)
+
+# use left merge to swap old FKs
+def mergeFk(df, raw_fk_col, target_fk_col, entity_name):
+    lookup = id_lookups[entity_name].rename(columns={
+        "original_source_id": raw_fk_col,
+        "mapped_id": target_fk_col,
     })
-
-
-def mapFk(entity_name, source_code, raw_fk, numeric=True):
-    if pd.isna(raw_fk):
-        return None
-    key = (source_code, sourceIdStr(raw_fk, numeric))
-    return global_id_maps[entity_name].get(key)
+    merged = pd.merge(df, lookup, on=["source_code", raw_fk_col], how="left")
+    return merged.drop(raw_fk_col, axis=1)
 
 
 # Source_System
 integrated_tables = {
-    "Source_System": pd.DataFrame(SOURCE_METADATA),
+    "Source_System": pd.DataFrame(SOURCES),
 }
 
-# ICD9_Code 
+# ICD9_Code
 undotted_to_dotted = {}
-for table, col in [("B_icd9_codes", "icd9"), ("C_icdEntry", "icdCode"), ("D_icd9Dictionary", "icd9_code_canonical")]:
+for table, col in [
+    ("B_icd9_codes", "icd9"),
+    ("C_icdEntry", "icdCode"),
+    ("D_icd9Dictionary", "icd9_code_canonical"),
+]:
     for val in cleaned_tables[table][col].dropna():
         dotted = str(val).strip().upper()
         undotted_to_dotted[dotted.replace(".", "")] = dotted
 
-icd9_rows = {}
+icd9_frames = []
 for source, table, col, title_col, desc_col, cat_col in [
     ("A", "A_ICD9_DICT", "icd9_code_canonical", "OfficialTitle", "Description", "DiseaseCategory"),
     ("B", "B_icd9_codes", "icd9", "official_title", "description", "disease_category"),
     ("C", "C_icdEntry", "icdCode", "officialTitle", "description", "diseaseCategory"),
     ("D", "D_icd9Dictionary", "icd9_code_canonical", "officialTitle", "description", "diseaseCategory"),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        raw_code = str(row[col]).strip().upper()
-        canon_code = undotted_to_dotted.get(raw_code.replace(".", ""), raw_code)
-        global_id_maps["ICD9_Code"][(source, raw_code)] = canon_code
-        recordMapping("ICD9_Code", source, raw_code, canon_code)
-        if canon_code not in icd9_rows:
-            icd9_rows[canon_code] = {
-                "icd9_code": canon_code,
-                "official_title": getVal(row, title_col),
-                "description": getVal(row, desc_col),
-                "disease_category": getVal(row, cat_col),
-            }
-integrated_tables["ICD9_Code"] = pd.DataFrame(list(icd9_rows.values()))
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        title_col: "official_title",
+        desc_col: "description",
+        cat_col: "disease_category",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[col].apply(lambda v: str(v).strip().upper())
+    df["icd9_code"] = df["original_source_id"].map(
+        lambda c: undotted_to_dotted.get(c.replace(".", ""), c)
+    )
+    icd9_frames.append(df[[
+        "source_code", "original_source_id", "icd9_code",
+        "official_title", "description", "disease_category",
+    ]])
+
+icd9_all = pd.concat(icd9_frames)
+id_lookups["ICD9_Code"] = icd9_all[
+    ["source_code", "original_source_id", "icd9_code"]
+].drop_duplicates(subset=["source_code", "original_source_id"]).rename(
+    columns={"icd9_code": "mapped_id"}
+)
+icd9_map = icd9_all[["source_code", "original_source_id", "icd9_code"]].rename(
+    columns={"icd9_code": "global_id"}
+)
+icd9_map["entity_name"] = "ICD9_Code"
+mapping_frames.append(
+    icd9_map[["entity_name", "source_code", "original_source_id", "global_id"]]
+)
+integrated_tables["ICD9_Code"] = icd9_all.drop_duplicates(subset=["icd9_code"])[
+    ["icd9_code", "official_title", "description", "disease_category"]
+]
 
 # Healthcare_Professional
-staff_rows = []
+staff_frames = []
 for source, table, id_col, first_name_col, last_name_col, specialty_col, is_num in [
     ("A", "A_STAFF", "StaffID", "FirstName", "LastName", "Specialty", True),
     ("B", "B_staff", "staff_no", "first_name", "last_name", "specialty", True),
     ("C", "C_staff", "staffNo", "firstName", "lastName", "specialty", True),
     ("D", "D_staff", "staffRef", "firstName", "lastName", "specialty", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], is_num)
-        new_id = len(staff_rows) + 1
-        global_id_maps["Healthcare_Professional"][(source, orig_id)] = new_id
-        recordMapping("Healthcare_Professional", source, orig_id, new_id)
-        staff_rows.append({
-            "staff_id": new_id,
-            "first_name": getVal(row, first_name_col),
-            "last_name": getVal(row, last_name_col),
-            "staff_type": getVal(row, "staff_type_canonical"),
-            "specialty": getVal(row, specialty_col),
-        })
-integrated_tables["Healthcare_Professional"] = pd.DataFrame(staff_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        first_name_col: "first_name",
+        last_name_col: "last_name",
+        "staff_type_canonical": "staff_type",
+        specialty_col: "specialty",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, is_num))
+    staff_frames.append(df[[
+        "source_code", "original_source_id",
+        "first_name", "last_name", "staff_type", "specialty",
+    ]])
+
+staff_df = pd.concat(staff_frames)
+staff_df = registerIds(staff_df, "Healthcare_Professional", "staff_id")
+integrated_tables["Healthcare_Professional"] = staff_df[[
+    "staff_id", "first_name", "last_name", "staff_type", "specialty",
+]]
 
 # Unit
-unit_rows = []
+unit_frames = []
 for source, table, id_col, name_col, is_num in [
     ("A", "A_UNITS", "UnitID", "UnitName", True),
     ("B", "B_wards", "ward_no", "ward_name", True),
     ("C", "C_ward", "wardCode", "wardName", False),
     ("D", "D_units", "unitCode", "unitName", True),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], is_num)
-        new_id = len(unit_rows) + 1
-        global_id_maps["Unit"][(source, orig_id)] = new_id
-        recordMapping("Unit", source, orig_id, new_id)
-        unit_rows.append({
-            "unit_id": new_id,
-            "unit_name": getVal(row, name_col),
-            "unit_type": getVal(row, "unit_type_canonical"),
-        })
-integrated_tables["Unit"] = pd.DataFrame(unit_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        name_col: "unit_name",
+        "unit_type_canonical": "unit_type",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, is_num))
+    unit_frames.append(df[["source_code", "original_source_id", "unit_name", "unit_type"]])
+
+unit_df = pd.concat(unit_frames)
+unit_df = registerIds(unit_df, "Unit", "unit_id")
+integrated_tables["Unit"] = unit_df[["unit_id", "unit_name", "unit_type"]]
 
 # Patient (merge exact/same-source dupes, dump uncertain ones separately)
-patient_rows = []
-same_src_index = {}      
-cross_src_index = {}     
-name_dob_index = {}      
+def combineDName(row):
+    first = "" if pd.isna(row["name.first"]) else str(row["name.first"])
+    last = "" if pd.isna(row["name.last"]) else str(row["name.last"])
+    return (first + " " + last).strip()
 
+patient_frames = []
 patient_sources = [
     ("A", "A_PATIENTS", "PatID", "HealthCardNo", "PatientName", "DOB", "Address", "Phone", "EmergencyContactName", "EmergencyContactNumber", "DeathDT", True),
     ("B", "B_patients", "patient_no", "insurance_number", "patient_name", "birth_date", "address", "phone_number", "emergency_contact_name", "emergency_contact_number", "date_of_death", True),
@@ -2541,63 +2567,87 @@ patient_sources = [
 ]
 
 for source, table, id_col, hin_col, name_col, dob_col, addr_col, phone_col, emerg_name_col, emerg_phone_col, death_col, is_num in patient_sources:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], is_num)
-        raw_name = (
-            f"{getVal(row, 'name.first') or ''} {getVal(row, 'name.last') or ''}".strip()
-            if name_col is None else getVal(row, name_col)
-        )
-        full_name = normalizePersonName(raw_name, source)
-        hin = str(getVal(row, hin_col)).strip()
-        dob_str = formatDate(row[dob_col])
-        dod_str = formatDateTime(row[death_col])
-        life_status = getVal(row, "life_status_canonical")
-        hin_key = hin.upper()
-        name_key_val = nameKey(full_name)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        "gender_canonical": "gender",
+        addr_col: "address",
+        phone_col: "phone_number",
+        emerg_name_col: "emergency_contact_name",
+        emerg_phone_col: "emergency_contact_number",
+        "life_status_canonical": "life_status",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, is_num))
+    df["health_insurance_num"] = raw_df[hin_col].apply(lambda v: str(cleanVal(v)).strip())
+    if name_col is None:
+        raw_names = raw_df.apply(combineDName, axis=1) if len(raw_df) > 0 else pd.Series(dtype=object)
+    else:
+        raw_names = raw_df[name_col]
+    df["full_name"] = raw_names.apply(lambda n: normalizePersonName(n, source))
+    df["date_of_birth"] = raw_df[dob_col].apply(formatDate)
+    df["date_of_death"] = raw_df[death_col].apply(formatDateTime)
+    patient_frames.append(df[[
+        "source_code", "original_source_id", "health_insurance_num",
+        "full_name", "date_of_birth", "gender", "address", "phone_number",
+        "emergency_contact_name", "emergency_contact_number",
+        "life_status", "date_of_death",
+    ]])
 
-        rec_data = {
-            "health_insurance_num": hin,
-            "full_name": full_name,
-            "date_of_birth": dob_str,
-            "gender": getVal(row, "gender_canonical"),
-            "address": getVal(row, addr_col),
-            "phone_number": getVal(row, phone_col),
-            "emergency_contact_name": getVal(row, emerg_name_col),
-            "emergency_contact_number": getVal(row, emerg_phone_col),
-            "life_status": life_status,
-            "date_of_death": dod_str,
-        }
+all_patients = pd.concat(patient_frames)
+patient_rows = []
+patient_lookup_rows = []
+patient_mapping_rows = []
+uncertain_patient_matches = []
+same_src_index = {}
+cross_src_index = {}
+name_dob_index = {}
 
-        if (source, hin_key, dob_str) in same_src_index:
-            new_id = same_src_index[(source, hin_key, dob_str)]
-            existing = patient_rows[new_id - 1]
-            for col, val in rec_data.items():
-                if existing[col] is None and val is not None:
-                    existing[col] = val
-            if life_status == "Deceased":
-                existing["life_status"] = "Deceased"
-            global_id_maps["Patient"][(source, orig_id)] = new_id
-            recordMapping("Patient", source, orig_id, new_id)
-            continue
+for i in range(len(all_patients)):
+    row = all_patients.iloc[i]
+    source = row["source_code"]
+    orig_id = row["original_source_id"]
+    hin = row["health_insurance_num"]
+    full_name = cleanVal(row["full_name"])
+    dob_str = cleanVal(row["date_of_birth"])
+    dod_str = cleanVal(row["date_of_death"])
+    life_status = cleanVal(row["life_status"])
+    hin_key = hin.upper()
+    name_key_val = nameKey(full_name)
 
-        if (hin_key, name_key_val, dob_str) in cross_src_index:
-            new_id = cross_src_index[(hin_key, name_key_val, dob_str)]
-            existing = patient_rows[new_id - 1]
-            for col, val in rec_data.items():
-                if existing[col] is None and val is not None:
-                    existing[col] = val
-            if life_status == "Deceased":
-                existing["life_status"] = "Deceased"
-                if dod_str is not None:
-                    existing["date_of_death"] = dod_str
-            global_id_maps["Patient"][(source, orig_id)] = new_id
-            recordMapping("Patient", source, orig_id, new_id)
-            continue
+    rec_data = {
+        "health_insurance_num": hin,
+        "full_name": full_name,
+        "date_of_birth": dob_str,
+        "gender": cleanVal(row["gender"]),
+        "address": cleanVal(row["address"]),
+        "phone_number": cleanVal(row["phone_number"]),
+        "emergency_contact_name": cleanVal(row["emergency_contact_name"]),
+        "emergency_contact_number": cleanVal(row["emergency_contact_number"]),
+        "life_status": life_status,
+        "date_of_death": dod_str,
+    }
 
+    if (source, hin_key, dob_str) in same_src_index:
+        new_id = same_src_index[(source, hin_key, dob_str)]
+        existing = patient_rows[new_id - 1]
+        for col, val in rec_data.items():
+            if existing[col] is None and val is not None:
+                existing[col] = val
+        if life_status == "Deceased":
+            existing["life_status"] = "Deceased"
+    elif (hin_key, name_key_val, dob_str) in cross_src_index:
+        new_id = cross_src_index[(hin_key, name_key_val, dob_str)]
+        existing = patient_rows[new_id - 1]
+        for col, val in rec_data.items():
+            if existing[col] is None and val is not None:
+                existing[col] = val
+        if life_status == "Deceased":
+            existing["life_status"] = "Deceased"
+            if dod_str is not None:
+                existing["date_of_death"] = dod_str
+    else:
         new_id = len(patient_rows) + 1
         patient_rows.append({"patient_id": new_id, **rec_data})
-        global_id_maps["Patient"][(source, orig_id)] = new_id
-        recordMapping("Patient", source, orig_id, new_id)
         same_src_index[(source, hin_key, dob_str)] = new_id
         cross_src_index[(hin_key, name_key_val, dob_str)] = new_id
 
@@ -2611,6 +2661,22 @@ for source, table, id_col, hin_col, name_col, dob_col, addr_col, phone_col, emer
                 })
         name_dob_index.setdefault((name_key_val, dob_str), []).append((new_id, source, hin_key))
 
+    patient_lookup_rows.append({
+        "source_code": source,
+        "original_source_id": orig_id,
+        "mapped_id": new_id,
+    })
+    patient_mapping_rows.append({
+        "entity_name": "Patient",
+        "source_code": source,
+        "original_source_id": orig_id,
+        "global_id": str(new_id),
+    })
+
+id_lookups["Patient"] = pd.DataFrame(patient_lookup_rows).drop_duplicates(
+    subset=["source_code", "original_source_id"]
+)
+mapping_frames.append(pd.DataFrame(patient_mapping_rows))
 integrated_tables["Patient"] = pd.DataFrame(patient_rows)
 integrated_tables["Uncertain_Patient_Match"] = pd.DataFrame(
     uncertain_patient_matches,
@@ -2618,349 +2684,496 @@ integrated_tables["Uncertain_Patient_Match"] = pd.DataFrame(
 )
 
 # Admission
-admission_rows = []
+admission_frames = []
 for source, table, id_col, patient_col, doctor_col, admit_col, reason_col, insurance_col, arrival_cond_col, discharge_col, patient_is_num, staff_is_num in [
     ("A", "A_ADMISSIONS", "AdmitID", "PatID", "AdmittingMD", "AdmitDT", "Reason", "InsuranceInfo", "ConditionOnArrival", "DischDT", True, True),
     ("B", "B_episodes", "episode_no", "patient_no", "admitting_clinician", "episode_start", "reason", "insurance_info", "condition_on_arrival", "episode_end", True, True),
     ("C", "C_admission", "aid", "pid", "admittingHealthcareProfessional", "admitTime", "reason", "insuranceInfo", "conditionOnArrival", "dischargeTime", True, True),
     ("D", "D_encounters", "encounterId", "patientRef", "admittingHealthcareProfessional", "admittedAt", "reason", "insuranceInfo", "conditionOnArrival", "dischargedAt", True, False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(admission_rows) + 1
-        global_id_maps["Admission"][(source, orig_id)] = new_id
-        recordMapping("Admission", source, orig_id, new_id)
-        admission_rows.append({
-            "admission_id": new_id,
-            "patient_id": mapFk("Patient", source, row[patient_col], patient_is_num),
-            "admitting_healthcare_professional": mapFk("Healthcare_Professional", source, row[doctor_col], staff_is_num),
-            "admission_datetime": formatDateTime(row[admit_col]),
-            "admission_type": getVal(row, "admission_type_canonical"),
-            "admission_source": getVal(row, "admission_source_canonical"),
-            "reason": getVal(row, reason_col),
-            "insurance_info": getVal(row, insurance_col),
-            "condition_on_arrival": getVal(row, arrival_cond_col),
-            "discharge_datetime": formatDateTime(row[discharge_col]),
-            "admission_status": getVal(row, "admission_status_canonical"),
-        })
-integrated_tables["Admission"] = pd.DataFrame(admission_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        "admission_type_canonical": "admission_type",
+        "admission_source_canonical": "admission_source",
+        reason_col: "reason",
+        insurance_col: "insurance_info",
+        arrival_cond_col: "condition_on_arrival",
+        "admission_status_canonical": "admission_status",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_patient_id"] = raw_df[patient_col].apply(lambda v: sourceIdStr(v, patient_is_num))
+    df["raw_staff_id"] = raw_df[doctor_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["admission_datetime"] = raw_df[admit_col].apply(formatDateTime)
+    df["discharge_datetime"] = raw_df[discharge_col].apply(formatDateTime)
+    admission_frames.append(df[[
+        "source_code", "original_source_id", "raw_patient_id", "raw_staff_id",
+        "admission_datetime", "admission_type", "admission_source", "reason",
+        "insurance_info", "condition_on_arrival", "discharge_datetime", "admission_status",
+    ]])
+
+admission_df = pd.concat(admission_frames)
+admission_df = mergeFk(admission_df, "raw_patient_id", "patient_id", "Patient")
+admission_df = mergeFk(admission_df, "raw_staff_id", "admitting_healthcare_professional", "Healthcare_Professional")
+admission_df = registerIds(admission_df, "Admission", "admission_id")
+integrated_tables["Admission"] = admission_df[[
+    "admission_id", "patient_id", "admitting_healthcare_professional",
+    "admission_datetime", "admission_type", "admission_source", "reason",
+    "insurance_info", "condition_on_arrival", "discharge_datetime", "admission_status",
+]]
 
 # TriageAssessment
-triage_rows = []
+triage_frames = []
 for source, table, id_col, admit_id_col, nurse_col, date_col, symptoms_col, allergies_col, meds_col, staff_is_num in [
     ("A", "A_TRIAGE", "TriageID", "AdmitID", "NurseID", "TriageDatetime", "Symptoms", "Allergies", "CurrentMedication", True),
     ("B", "B_triage", "triage_id", "episode_no", "nurse_id", "triage_datetime", "symptoms", "allergies", "current_medication", True),
     ("C", "C_triage", "triageId", "aid", "nurseId", "triageDatetime", "symptoms", "allergies", "currentMedication", True),
     ("D", "D_triage", "triageId", "encounterId", "nurseId", "triageDatetime", "symptoms", "allergies", "currentMedication", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(triage_rows) + 1
-        global_id_maps["TriageAssessment"][(source, orig_id)] = new_id
-        recordMapping("TriageAssessment", source, orig_id, new_id)
-        triage_rows.append({
-            "triage_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "nurse_id": mapFk("Healthcare_Professional", source, row[nurse_col], staff_is_num),
-            "triage_datetime": formatDateTime(row[date_col]),
-            "blood_pressure": f"{int(round(row['blood_pressure_systolic_mmhg']))}/{int(round(row['blood_pressure_diastolic_mmhg']))}",
-            "heart_rate": int(round(row["heart_rate_bpm"])),
-            "pain_level": int(round(row["pain_level_0_10"])),
-            "symptoms": getVal(row, symptoms_col),
-            "allergies": getVal(row, allergies_col),
-            "current_medication": getVal(row, meds_col),
-            "priority_level": getVal(row, "triage_priority_canonical"),
-            "body_temp": round(float(row["body_temp_c"]), 1),
-            "oxygen_sat": int(round(row["oxygen_sat_pct"])),
-        })
-integrated_tables["TriageAssessment"] = pd.DataFrame(triage_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        symptoms_col: "symptoms",
+        allergies_col: "allergies",
+        meds_col: "current_medication",
+        "triage_priority_canonical": "priority_level",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_nurse_id"] = raw_df[nurse_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["triage_datetime"] = raw_df[date_col].apply(formatDateTime)
+    df["blood_pressure"] = (
+        raw_df.apply(
+            lambda r: f"{int(round(r['blood_pressure_systolic_mmhg']))}/{int(round(r['blood_pressure_diastolic_mmhg']))}",
+            axis=1,
+        )
+        if len(raw_df) > 0 else pd.Series(dtype=object)
+    )
+    df["heart_rate"] = raw_df["heart_rate_bpm"].apply(lambda x: int(round(x))).astype(int)
+    df["pain_level"] = raw_df["pain_level_0_10"].apply(lambda x: int(round(x))).astype(int)
+    df["body_temp"] = raw_df["body_temp_c"].apply(lambda x: round(float(x), 1))
+    df["oxygen_sat"] = raw_df["oxygen_sat_pct"].apply(lambda x: int(round(x))).astype(int)
+    triage_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "raw_nurse_id",
+        "triage_datetime", "blood_pressure", "heart_rate", "pain_level",
+        "symptoms", "allergies", "current_medication", "priority_level",
+        "body_temp", "oxygen_sat",
+    ]])
+
+triage_df = pd.concat(triage_frames)
+triage_df = mergeFk(triage_df, "raw_admission_id", "admission_id", "Admission")
+triage_df = mergeFk(triage_df, "raw_nurse_id", "nurse_id", "Healthcare_Professional")
+triage_df = registerIds(triage_df, "TriageAssessment", "triage_id")
+integrated_tables["TriageAssessment"] = triage_df[[
+    "triage_id", "admission_id", "nurse_id", "triage_datetime",
+    "blood_pressure", "heart_rate", "pain_level", "symptoms", "allergies",
+    "current_medication", "priority_level", "body_temp", "oxygen_sat",
+]]
 
 # ClinicalNote
-note_rows = []
+note_frames = []
 for source, table, id_col, admit_id_col, physician_col, date_col, symptoms_col, exam_col, findings_col, suspected_col, planned_col, treatment_col, note_text_col, staff_is_num in [
     ("A", "A_CLINICAL_NOTES", "NoteId", "AdmitID", "PhysicianId", "NoteDatetime", "Symptoms", "PhysicalExam", "InitialFindings", "SuspectedCondition", "PlannedExaminations", "InitialTreatment", "NoteText", True),
     ("B", "B_notes", "note_id", "episode_no", "physician_id", "note_datetime", "symptoms", "physical_exam", "initial_findings", "suspected_condition", "planned_examinations", "initial_treatment", "note_text", True),
     ("C", "C_note", "noteId", "aid", "physicianId", "noteDatetime", "symptoms", "physicalExam", "initialFindings", "suspectedCondition", "plannedExaminations", "initialTreatment", "noteText", True),
     ("D", "D_notes", "noteId", "encounterId", "physicianId", "noteDatetime", "symptoms", "physicalExam", "initialFindings", "suspectedCondition", "plannedExaminations", "initialTreatment", "noteText", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(note_rows) + 1
-        global_id_maps["ClinicalNote"][(source, orig_id)] = new_id
-        recordMapping("ClinicalNote", source, orig_id, new_id)
-        note_rows.append({
-            "note_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "physician_id": mapFk("Healthcare_Professional", source, row[physician_col], staff_is_num),
-            "note_type": getVal(row, "note_type_canonical"),
-            "note_datetime": formatDateTime(row[date_col]),
-            "symptoms": getVal(row, symptoms_col),
-            "physical_exam": getVal(row, exam_col),
-            "initial_findings": getVal(row, findings_col),
-            "suspected_condition": getVal(row, suspected_col),
-            "planned_examinations": getVal(row, planned_col),
-            "initial_treatment": getVal(row, treatment_col),
-            "note_text": getVal(row, note_text_col),
-        })
-integrated_tables["ClinicalNote"] = pd.DataFrame(note_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        "note_type_canonical": "note_type",
+        symptoms_col: "symptoms",
+        exam_col: "physical_exam",
+        findings_col: "initial_findings",
+        suspected_col: "suspected_condition",
+        planned_col: "planned_examinations",
+        treatment_col: "initial_treatment",
+        note_text_col: "note_text",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_physician_id"] = raw_df[physician_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["note_datetime"] = raw_df[date_col].apply(formatDateTime)
+    note_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "raw_physician_id",
+        "note_type", "note_datetime", "symptoms", "physical_exam", "initial_findings",
+        "suspected_condition", "planned_examinations", "initial_treatment", "note_text",
+    ]])
+
+note_df = pd.concat(note_frames)
+note_df = mergeFk(note_df, "raw_admission_id", "admission_id", "Admission")
+note_df = mergeFk(note_df, "raw_physician_id", "physician_id", "Healthcare_Professional")
+note_df = registerIds(note_df, "ClinicalNote", "note_id")
+integrated_tables["ClinicalNote"] = note_df[[
+    "note_id", "admission_id", "physician_id", "note_type", "note_datetime",
+    "symptoms", "physical_exam", "initial_findings", "suspected_condition",
+    "planned_examinations", "initial_treatment", "note_text",
+]]
 
 # Diagnosis
-diag_rows = []
+diag_frames = []
 for source, table, id_col, patient_col, admit_id_col, icd_col, date_col, physician_col, patient_is_num, staff_is_num in [
     ("A", "A_DIAGNOSES", "DiagnosisId", "PatID", "AdmitID", "icd9_code_canonical", "DiagnosisDatetime", "DiagnosingPhysicianId", True, True),
     ("B", "B_diagnoses", "diagnosis_id", "patient_no", "episode_no", "icd9", "diagnosis_datetime", "diagnosing_physician_id", True, True),
     ("C", "C_diagnosis", "diagnosisId", "pid", "aid", "icdCode", "diagnosisDatetime", "diagnosingPhysicianId", True, True),
     ("D", "D_diagnoses", "diagnosisId", "patientRef", "encounterId", "icd9_code_canonical", "diagnosisDatetime", "diagnosingPhysicianId", True, False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(diag_rows) + 1
-        global_id_maps["Diagnosis"][(source, orig_id)] = new_id
-        recordMapping("Diagnosis", source, orig_id, new_id)
-        raw_icd = str(row[icd_col]).strip().upper()
-        diag_rows.append({
-            "diagnosis_id": new_id,
-            "patient_id": mapFk("Patient", source, row[patient_col], patient_is_num),
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "icd9_code": global_id_maps["ICD9_Code"][(source, raw_icd)],
-            "diagnosis_datetime": formatDateTime(row[date_col]),
-            "diagnosis_type": getVal(row, "diagnosis_type_canonical"),
-            "diagnosing_physician_id": mapFk("Healthcare_Professional", source, row[physician_col], staff_is_num),
-        })
-integrated_tables["Diagnosis"] = pd.DataFrame(diag_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        "diagnosis_type_canonical": "diagnosis_type",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_patient_id"] = raw_df[patient_col].apply(lambda v: sourceIdStr(v, patient_is_num))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_icd_code"] = raw_df[icd_col].apply(lambda v: str(v).strip().upper())
+    df["raw_physician_id"] = raw_df[physician_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["diagnosis_datetime"] = raw_df[date_col].apply(formatDateTime)
+    diag_frames.append(df[[
+        "source_code", "original_source_id", "raw_patient_id", "raw_admission_id",
+        "raw_icd_code", "diagnosis_datetime", "diagnosis_type", "raw_physician_id",
+    ]])
+
+diag_df = pd.concat(diag_frames)
+diag_df = mergeFk(diag_df, "raw_patient_id", "patient_id", "Patient")
+diag_df = mergeFk(diag_df, "raw_admission_id", "admission_id", "Admission")
+diag_df = mergeFk(diag_df, "raw_icd_code", "icd9_code", "ICD9_Code")
+diag_df = mergeFk(diag_df, "raw_physician_id", "diagnosing_physician_id", "Healthcare_Professional")
+diag_df = registerIds(diag_df, "Diagnosis", "diagnosis_id")
+integrated_tables["Diagnosis"] = diag_df[[
+    "diagnosis_id", "patient_id", "admission_id", "icd9_code",
+    "diagnosis_datetime", "diagnosis_type", "diagnosing_physician_id",
+]]
 
 # SurgicalProcedure
-surg_rows = []
+surg_frames = []
 for source, table, id_col, admit_id_col, surgeon_col, proc_type_col, date_col, out_col, staff_is_num in [
     ("A", "A_SURGERIES", "ProcedureId", "AdmitID", "SurgeonId", "ProcedureType", "ProcedureDatetime", "Outcome", True),
     ("B", "B_operations", "operation_no", "episode_no", "surgeon_no", "operation", "operation_datetime", "outcome", True),
     ("C", "C_surgery", "procedureId", "aid", "surgeonId", "procedureType", "procedureDatetime", "outcome", True),
     ("D", "D_procedures", "procedureId", "encounterId", "surgeonId", "procedureType", "procedureDatetime", "outcome", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(surg_rows) + 1
-        global_id_maps["SurgicalProcedure"][(source, orig_id)] = new_id
-        recordMapping("SurgicalProcedure", source, orig_id, new_id)
-        surg_rows.append({
-            "procedure_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "surgeon_id": mapFk("Healthcare_Professional", source, row[surgeon_col], staff_is_num),
-            "procedure_type": getVal(row, proc_type_col),
-            "procedure_datetime": formatDateTime(row[date_col]),
-            "outcome": getVal(row, out_col),
-        })
-integrated_tables["SurgicalProcedure"] = pd.DataFrame(surg_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        proc_type_col: "procedure_type",
+        out_col: "outcome",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_surgeon_id"] = raw_df[surgeon_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["procedure_datetime"] = raw_df[date_col].apply(formatDateTime)
+    surg_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "raw_surgeon_id",
+        "procedure_type", "procedure_datetime", "outcome",
+    ]])
+
+surg_df = pd.concat(surg_frames)
+surg_df = mergeFk(surg_df, "raw_admission_id", "admission_id", "Admission")
+surg_df = mergeFk(surg_df, "raw_surgeon_id", "surgeon_id", "Healthcare_Professional")
+surg_df = registerIds(surg_df, "SurgicalProcedure", "procedure_id")
+integrated_tables["SurgicalProcedure"] = surg_df[[
+    "procedure_id", "admission_id", "surgeon_id",
+    "procedure_type", "procedure_datetime", "outcome",
+]]
 
 # DischargeRecord
-disch_rows = []
+disch_frames = []
 for source, table, id_col, admit_id_col, dest_col, meds_col, followup_instr_col, followup_appt_col, resp_phys_col, staff_is_num in [
     ("A", "A_DISCHARGES", "DischargeId", "AdmitID", "DischargeDestination", "PrescribedMedications", "FollowUpInstructions", "FollowUpAppointments", "ResponsiblePhysicianId", True),
     ("B", "B_discharges", "discharge_id", "episode_no", "discharge_destination", "prescribed_medications", "follow_up_instructions", "follow_up_appointments", "responsible_physician_id", True),
     ("C", "C_discharge", "dischargeId", "aid", "dischargeDestination", "prescribedMedications", "followUpInstructions", "followUpAppointments", "responsiblePhysicianId", True),
     ("D", "D_discharge", "dischargeId", "encounterId", "dischargeDestination", "prescribedMedications", "followUpInstructions", "followUpAppointments", "responsiblePhysicianId", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(disch_rows) + 1
-        global_id_maps["DischargeRecord"][(source, orig_id)] = new_id
-        recordMapping("DischargeRecord", source, orig_id, new_id)
-        disch_rows.append({
-            "discharge_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "discharge_destination": getVal(row, dest_col),
-            "condition_at_discharge": getVal(row, "condition_at_discharge_canonical"),
-            "prescribed_medications": getVal(row, meds_col),
-            "follow_up_instructions": getVal(row, followup_instr_col),
-            "follow_up_appointments": getVal(row, followup_appt_col),
-            "responsible_physician_id": mapFk("Healthcare_Professional", source, row[resp_phys_col], staff_is_num),
-        })
-integrated_tables["DischargeRecord"] = pd.DataFrame(disch_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        dest_col: "discharge_destination",
+        "condition_at_discharge_canonical": "condition_at_discharge",
+        meds_col: "prescribed_medications",
+        followup_instr_col: "follow_up_instructions",
+        followup_appt_col: "follow_up_appointments",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_physician_id"] = raw_df[resp_phys_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    disch_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id",
+        "discharge_destination", "condition_at_discharge", "prescribed_medications",
+        "follow_up_instructions", "follow_up_appointments", "raw_physician_id",
+    ]])
+
+disch_df = pd.concat(disch_frames)
+disch_df = mergeFk(disch_df, "raw_admission_id", "admission_id", "Admission")
+disch_df = mergeFk(disch_df, "raw_physician_id", "responsible_physician_id", "Healthcare_Professional")
+disch_df = registerIds(disch_df, "DischargeRecord", "discharge_id")
+integrated_tables["DischargeRecord"] = disch_df[[
+    "discharge_id", "admission_id", "discharge_destination", "condition_at_discharge",
+    "prescribed_medications", "follow_up_instructions", "follow_up_appointments",
+    "responsible_physician_id",
+]]
 
 # DiagnosticOrder
-order_rows = []
+order_frames = []
 for source, table, id_col, admit_id_col, patient_col, physician_col, req_exam_col, date_col, reason_col, patient_is_num, staff_is_num in [
     ("A", "A_DIAG_ORDERS", "OrderID", "AdmitID", "PatID", "RequestingPhysicianId", "RequestedExam", "RequestDatetime", "ClinicalReason", True, True),
     ("B", "B_orders", "order_id", "episode_no", "patient_no", "requesting_physician_id", "requested_exam", "request_datetime", "clinical_reason", True, True),
     ("C", "C_order", "orderId", "aid", "pid", "requestingPhysicianId", "requestedExam", "requestDatetime", "clinicalReason", True, True),
     ("D", "D_orders", "orderId", "encounterId", "patientRef", "requestingPhysicianId", "requestedExam", "requestDatetime", "clinicalReason", True, False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(order_rows) + 1
-        global_id_maps["DiagnosticOrder"][(source, orig_id)] = new_id
-        recordMapping("DiagnosticOrder", source, orig_id, new_id)
-        order_rows.append({
-            "order_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "patient_id": mapFk("Patient", source, row[patient_col], patient_is_num),
-            "requesting_physician_id": mapFk("Healthcare_Professional", source, row[physician_col], staff_is_num),
-            "requested_exam": getVal(row, req_exam_col),
-            "request_datetime": formatDateTime(row[date_col]),
-            "clinical_reason": getVal(row, reason_col),
-            "priority": getVal(row, "priority_canonical"),
-            "order_status": getVal(row, "order_status_canonical"),
-        })
-integrated_tables["DiagnosticOrder"] = pd.DataFrame(order_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        req_exam_col: "requested_exam",
+        reason_col: "clinical_reason",
+        "priority_canonical": "priority",
+        "order_status_canonical": "order_status",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_patient_id"] = raw_df[patient_col].apply(lambda v: sourceIdStr(v, patient_is_num))
+    df["raw_physician_id"] = raw_df[physician_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["request_datetime"] = raw_df[date_col].apply(formatDateTime)
+    order_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "raw_patient_id",
+        "raw_physician_id", "requested_exam", "request_datetime",
+        "clinical_reason", "priority", "order_status",
+    ]])
+
+order_df = pd.concat(order_frames)
+order_df = mergeFk(order_df, "raw_admission_id", "admission_id", "Admission")
+order_df = mergeFk(order_df, "raw_patient_id", "patient_id", "Patient")
+order_df = mergeFk(order_df, "raw_physician_id", "requesting_physician_id", "Healthcare_Professional")
+order_df = registerIds(order_df, "DiagnosticOrder", "order_id")
+integrated_tables["DiagnosticOrder"] = order_df[[
+    "order_id", "admission_id", "patient_id", "requesting_physician_id",
+    "requested_exam", "request_datetime", "clinical_reason", "priority", "order_status",
+]]
 
 # RadiologyExamination
-rad_exam_rows = []
+rad_exam_frames = []
 for source, table, id_col, admit_id_col, exam_type_col, order_col, date_col, body_area_col, ref_phys_col, tech_col, image_col, staff_is_num in [
     ("A", "A_RAD_EXAMS", "RadExamID", "AdmitID", "ExamType", "OrderID", "ExamDatetime", "BodyArea", "ReferringPhysicianId", "RadTechId", "ImageLink", True),
     ("B", "B_imaging", "exam_id", "episode_no", "exam_type", "order_id", "exam_datetime", "body_area", "referring_physician_id", "rad_tech_id", "image_link", True),
     ("C", "C_imaging", "examId", "aid", "examType", "orderId", "examDatetime", "bodyArea", "referringPhysicianId", "radTechId", "imageLink", True),
     ("D", "D_imaging", "examId", "encounterId", "examType", "orderId", "examDatetime", "bodyArea", "referringPhysicianId", "radTechId", "imageLink", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(rad_exam_rows) + 1
-        global_id_maps["RadiologyExamination"][(source, orig_id)] = new_id
-        recordMapping("RadiologyExamination", source, orig_id, new_id)
-        rad_exam_rows.append({
-            "exam_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "exam_type": getVal(row, exam_type_col),
-            "order_id": mapFk("DiagnosticOrder", source, row[order_col], True),
-            "exam_datetime": formatDateTime(row[date_col]),
-            "body_area": getVal(row, body_area_col),
-            "referring_physician_id": mapFk("Healthcare_Professional", source, row[ref_phys_col], staff_is_num),
-            "rad_tech_id": mapFk("Healthcare_Professional", source, row[tech_col], staff_is_num),
-            "exam_status": getVal(row, "exam_status_canonical"),
-            "image_link": getVal(row, image_col),
-        })
-integrated_tables["RadiologyExamination"] = pd.DataFrame(rad_exam_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        exam_type_col: "exam_type",
+        body_area_col: "body_area",
+        "exam_status_canonical": "exam_status",
+        image_col: "image_link",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_order_id"] = raw_df[order_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_ref_phys_id"] = raw_df[ref_phys_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["raw_tech_id"] = raw_df[tech_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["exam_datetime"] = raw_df[date_col].apply(formatDateTime)
+    rad_exam_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "exam_type",
+        "raw_order_id", "exam_datetime", "body_area", "raw_ref_phys_id",
+        "raw_tech_id", "exam_status", "image_link",
+    ]])
+
+rad_exam_df = pd.concat(rad_exam_frames)
+rad_exam_df = mergeFk(rad_exam_df, "raw_admission_id", "admission_id", "Admission")
+rad_exam_df = mergeFk(rad_exam_df, "raw_order_id", "order_id", "DiagnosticOrder")
+rad_exam_df = mergeFk(rad_exam_df, "raw_ref_phys_id", "referring_physician_id", "Healthcare_Professional")
+rad_exam_df = mergeFk(rad_exam_df, "raw_tech_id", "rad_tech_id", "Healthcare_Professional")
+rad_exam_df = registerIds(rad_exam_df, "RadiologyExamination", "exam_id")
+integrated_tables["RadiologyExamination"] = rad_exam_df[[
+    "exam_id", "admission_id", "exam_type", "order_id", "exam_datetime",
+    "body_area", "referring_physician_id", "rad_tech_id", "exam_status", "image_link",
+]]
 
 # RadiologyReport
-rad_rep_rows = []
+rad_rep_frames = []
 for source, table, id_col, exam_col, radiologist_col, date_col, findings_col, interp_col, conclusion_col, staff_is_num in [
     ("A", "A_RAD_REPORTS", "ReportId", "RadExamID", "RadiologistId", "ReportDatetime", "Findings", "Interpretation", "Conclusion", True),
     ("B", "B_imaging_reports", "report_id", "rad_exam_id", "radiologist_id", "report_datetime", "findings", "interpretation", "conclusion", True),
     ("C", "C_report", "reportId", "examId", "radiologistId", "reportDatetime", "findings", "interpretation", "conclusion", True),
     ("D", "D_report", "reportId", "examId", "radiologistId", "reportDatetime", "findings", "interpretation", "conclusion", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(rad_rep_rows) + 1
-        global_id_maps["RadiologyReport"][(source, orig_id)] = new_id
-        recordMapping("RadiologyReport", source, orig_id, new_id)
-        rad_rep_rows.append({
-            "report_id": new_id,
-            "rad_exam_id": mapFk("RadiologyExamination", source, row[exam_col], True),
-            "radiologist_id": mapFk("Healthcare_Professional", source, row[radiologist_col], staff_is_num),
-            "report_datetime": formatDateTime(row[date_col]),
-            "findings": getVal(row, findings_col),
-            "interpretation": getVal(row, interp_col),
-            "conclusion": getVal(row, conclusion_col),
-        })
-integrated_tables["RadiologyReport"] = pd.DataFrame(rad_rep_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        findings_col: "findings",
+        interp_col: "interpretation",
+        conclusion_col: "conclusion",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_exam_id"] = raw_df[exam_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_radiologist_id"] = raw_df[radiologist_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["report_datetime"] = raw_df[date_col].apply(formatDateTime)
+    rad_rep_frames.append(df[[
+        "source_code", "original_source_id", "raw_exam_id", "raw_radiologist_id",
+        "report_datetime", "findings", "interpretation", "conclusion",
+    ]])
+
+rad_rep_df = pd.concat(rad_rep_frames)
+rad_rep_df = mergeFk(rad_rep_df, "raw_exam_id", "rad_exam_id", "RadiologyExamination")
+rad_rep_df = mergeFk(rad_rep_df, "raw_radiologist_id", "radiologist_id", "Healthcare_Professional")
+rad_rep_df = registerIds(rad_rep_df, "RadiologyReport", "report_id")
+integrated_tables["RadiologyReport"] = rad_rep_df[[
+    "report_id", "rad_exam_id", "radiologist_id",
+    "report_datetime", "findings", "interpretation", "conclusion",
+]]
 
 # DiagnosticExamination
-diag_exam_rows = []
+diag_exam_frames = []
 for source, table, id_col, order_col, exam_type_col, date_col, performed_by_col, result_col, staff_is_num in [
     ("A", "A_LAB_EXAMS", "LabExamID", "OrderID", "ExamType", "ExamDatetime", "PerformedById", "Result", True),
     ("B", "B_investigations", "diag_exam_id", "order_id", "exam_type", "exam_datetime", "performed_by_id", "result", True),
     ("C", "C_labExam", "diagExamId", "orderId", "examType", "examDatetime", "performedById", "result", True),
     ("D", "D_labResults", "diagExamId", "orderId", "examType", "examDatetime", "performedById", "result", False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(diag_exam_rows) + 1
-        global_id_maps["DiagnosticExamination"][(source, orig_id)] = new_id
-        recordMapping("DiagnosticExamination", source, orig_id, new_id)
-        diag_exam_rows.append({
-            "diag_exam_id": new_id,
-            "order_id": mapFk("DiagnosticOrder", source, row[order_col], True),
-            "exam_type": getVal(row, exam_type_col),
-            "exam_datetime": formatDateTime(row[date_col]),
-            "performed_by_id": mapFk("Healthcare_Professional", source, row[performed_by_col], staff_is_num),
-            "result": getVal(row, result_col),
-            "exam_status": getVal(row, "exam_status_canonical"),
-        })
-integrated_tables["DiagnosticExamination"] = pd.DataFrame(diag_exam_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        exam_type_col: "exam_type",
+        result_col: "result",
+        "exam_status_canonical": "exam_status",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_order_id"] = raw_df[order_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_performed_by_id"] = raw_df[performed_by_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["exam_datetime"] = raw_df[date_col].apply(formatDateTime)
+    diag_exam_frames.append(df[[
+        "source_code", "original_source_id", "raw_order_id", "exam_type",
+        "exam_datetime", "raw_performed_by_id", "result", "exam_status",
+    ]])
+
+diag_exam_df = pd.concat(diag_exam_frames)
+diag_exam_df = mergeFk(diag_exam_df, "raw_order_id", "order_id", "DiagnosticOrder")
+diag_exam_df = mergeFk(diag_exam_df, "raw_performed_by_id", "performed_by_id", "Healthcare_Professional")
+diag_exam_df = registerIds(diag_exam_df, "DiagnosticExamination", "diag_exam_id")
+integrated_tables["DiagnosticExamination"] = diag_exam_df[[
+    "diag_exam_id", "order_id", "exam_type", "exam_datetime",
+    "performed_by_id", "result", "exam_status",
+]]
 
 # UnitStay
-stay_rows = []
+stay_frames = []
 for source, table, id_col, admit_id_col, unit_col, room_col, bed_col, in_col, out_col, physician_col, transfer_col, unit_is_num, staff_is_num in [
     ("A", "A_UNIT_STAYS", "StayID", "AdmitID", "UnitID", "WardRoom", "BedNumber", "InDT", "OutDT", "ResponsiblePhysicianId", "TransferReason", True, True),
     ("B", "B_ward_stays", "ward_stay_no", "episode_no", "ward_no", "ward_room", "bed_number", "ward_in", "ward_out", "responsible_physician_id", "transfer_reason", True, True),
     ("C", "C_wardStay", "stayId", "aid", "wardCode", "wardRoom", "bedNumber", "inTime", "outTime", "responsiblePhysicianId", "transferReason", False, True),
     ("D", "D_movements", "movementId", "encounterId", "unitCode", "wardRoom", "bedNumber", "inAt", "outAt", "responsiblePhysicianId", "transferReason", True, False),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(stay_rows) + 1
-        global_id_maps["UnitStay"][(source, orig_id)] = new_id
-        recordMapping("UnitStay", source, orig_id, new_id)
-        stay_rows.append({
-            "unit_stay_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "unit_id": mapFk("Unit", source, row[unit_col], unit_is_num),
-            "ward_room": getVal(row, room_col),
-            "bed_number": getVal(row, bed_col),
-            "entry_datetime": formatDateTime(row[in_col]),
-            "exit_datetime": formatDateTime(row[out_col]),
-            "responsible_physician_id": mapFk("Healthcare_Professional", source, row[physician_col], staff_is_num),
-            "transfer_reason": getVal(row, transfer_col),
-        })
-integrated_tables["UnitStay"] = pd.DataFrame(stay_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        room_col: "ward_room",
+        bed_col: "bed_number",
+        transfer_col: "transfer_reason",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_unit_id"] = raw_df[unit_col].apply(lambda v: sourceIdStr(v, unit_is_num))
+    df["raw_physician_id"] = raw_df[physician_col].apply(lambda v: sourceIdStr(v, staff_is_num))
+    df["entry_datetime"] = raw_df[in_col].apply(formatDateTime)
+    df["exit_datetime"] = raw_df[out_col].apply(formatDateTime)
+    stay_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "raw_unit_id",
+        "ward_room", "bed_number", "entry_datetime", "exit_datetime",
+        "raw_physician_id", "transfer_reason",
+    ]])
+
+stay_df = pd.concat(stay_frames)
+stay_df = mergeFk(stay_df, "raw_admission_id", "admission_id", "Admission")
+stay_df = mergeFk(stay_df, "raw_unit_id", "unit_id", "Unit")
+stay_df = mergeFk(stay_df, "raw_physician_id", "responsible_physician_id", "Healthcare_Professional")
+stay_df = registerIds(stay_df, "UnitStay", "unit_stay_id")
+integrated_tables["UnitStay"] = stay_df[[
+    "unit_stay_id", "admission_id", "unit_id", "ward_room", "bed_number",
+    "entry_datetime", "exit_datetime", "responsible_physician_id", "transfer_reason",
+]]
 
 # CriticalCareRecord
-cc_rows = []
+cc_frames = []
 for source, table, id_col, unit_stay_col, date_col, vitals_col, meds_col, obs_col, result_col, progress_col, extra_exams_col, transfer_col in [
     ("A", "A_ICU_RECORDS", "RecordId", "StayID", "RecordDatetime", "VitalSigns", "Medications", "Observations", "ResponseToTreatment", "PhysicianProgressNotes", "AdditionalDiagnosticExams", "Transferred"),
     ("B", "B_critical_care_obs", "record_id", "ward_stay_no", "record_datetime", "vital_signs", "medications", "observations", "response_to_treatment", "physician_progress_notes", "additional_diagnostic_exams", "transferred"),
     ("C", "C_ccRecord", "recordId", "stayId", "recordDatetime", "vitalSigns", "medications", "observations", "responseToTreatment", "physicianProgressNotes", "additionalDiagnosticExams", "transferred"),
     ("D", "D_criticalCareObservations", "recordId", "movementId", "recordDatetime", "vitalSigns", "medications", "observations", "responseToTreatment", "physicianProgressNotes", "additionalDiagnosticExams", "transferred"),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(cc_rows) + 1
-        global_id_maps["CriticalCareRecord"][(source, orig_id)] = new_id
-        recordMapping("CriticalCareRecord", source, orig_id, new_id)
-        cc_rows.append({
-            "record_id": new_id,
-            "unit_stay_id": mapFk("UnitStay", source, row[unit_stay_col], True),
-            "record_datetime": formatDateTime(row[date_col]),
-            "vital_signs": getVal(row, vitals_col),
-            "medications": getVal(row, meds_col),
-            "observations": getVal(row, obs_col),
-            "response_to_treatment": getVal(row, result_col),
-            "physician_progress_notes": getVal(row, progress_col),
-            "additional_diagnostic_exams": getVal(row, extra_exams_col),
-            "transferred": getVal(row, transfer_col),
-        })
-integrated_tables["CriticalCareRecord"] = pd.DataFrame(cc_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        vitals_col: "vital_signs",
+        meds_col: "medications",
+        obs_col: "observations",
+        result_col: "response_to_treatment",
+        progress_col: "physician_progress_notes",
+        extra_exams_col: "additional_diagnostic_exams",
+        transfer_col: "transferred",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_unit_stay_id"] = raw_df[unit_stay_col].apply(lambda v: sourceIdStr(v, True))
+    df["record_datetime"] = raw_df[date_col].apply(formatDateTime)
+    cc_frames.append(df[[
+        "source_code", "original_source_id", "raw_unit_stay_id", "record_datetime",
+        "vital_signs", "medications", "observations", "response_to_treatment",
+        "physician_progress_notes", "additional_diagnostic_exams", "transferred",
+    ]])
+
+cc_df = pd.concat(cc_frames)
+cc_df = mergeFk(cc_df, "raw_unit_stay_id", "unit_stay_id", "UnitStay")
+cc_df = registerIds(cc_df, "CriticalCareRecord", "record_id")
+integrated_tables["CriticalCareRecord"] = cc_df[[
+    "record_id", "unit_stay_id", "record_datetime", "vital_signs",
+    "medications", "observations", "response_to_treatment",
+    "physician_progress_notes", "additional_diagnostic_exams", "transferred",
+]]
 
 # GeneralWardRecord
-ward_rows = []
+ward_frames = []
 for source, table, id_col, admit_id_col, date_col, followup_col, meds_col, progress_col, tests_col, eval_col in [
     ("A", "A_WARD_RECORDS", "WardRecordId", "AdmitID", "RecordDatetime", "FollowUpExaminations", "MedicationsTreatments", "ProgressNotes", "AdditionalTests", "RecoveryEval"),
     ("B", "B_ward_obs", "ward_record_id", "episode_no", "record_datetime", "follow_up_examinations", "medications_treatments", "progress_notes", "additional_tests", "recovery_eval"),
     ("C", "C_wardRound", "wardRecordId", "aid", "recordDatetime", "followUpExaminations", "medicationsTreatments", "progressNotes", "additionalTests", "recoveryEval"),
     ("D", "D_wardRounds", "wardRecordId", "encounterId", "recordDatetime", "followUpExaminations", "medicationsTreatments", "progressNotes", "additionalTests", "recoveryEval"),
 ]:
-    for _, row in cleaned_tables[table].iterrows():
-        orig_id = sourceIdStr(row[id_col], True)
-        new_id = len(ward_rows) + 1
-        global_id_maps["GeneralWardRecord"][(source, orig_id)] = new_id
-        recordMapping("GeneralWardRecord", source, orig_id, new_id)
-        ward_rows.append({
-            "ward_record_id": new_id,
-            "admission_id": mapFk("Admission", source, row[admit_id_col], True),
-            "record_datetime": formatDateTime(row[date_col]),
-            "follow_up_examinations": getVal(row, followup_col),
-            "medications_treatments": getVal(row, meds_col),
-            "progress_notes": getVal(row, progress_col),
-            "additional_tests": getVal(row, tests_col),
-            "recovery_eval": getVal(row, eval_col),
-        })
-integrated_tables["GeneralWardRecord"] = pd.DataFrame(ward_rows)
+    raw_df = cleaned_tables[table]
+    df = selectAndRename(raw_df, {
+        followup_col: "follow_up_examinations",
+        meds_col: "medications_treatments",
+        progress_col: "progress_notes",
+        tests_col: "additional_tests",
+        eval_col: "recovery_eval",
+    })
+    df["source_code"] = source
+    df["original_source_id"] = raw_df[id_col].apply(lambda v: sourceIdStr(v, True))
+    df["raw_admission_id"] = raw_df[admit_id_col].apply(lambda v: sourceIdStr(v, True))
+    df["record_datetime"] = raw_df[date_col].apply(formatDateTime)
+    ward_frames.append(df[[
+        "source_code", "original_source_id", "raw_admission_id", "record_datetime",
+        "follow_up_examinations", "medications_treatments",
+        "progress_notes", "additional_tests", "recovery_eval",
+    ]])
 
-integrated_tables["Source_ID_Mapping"] = pd.DataFrame(identifier_mapping_rows)
+ward_df = pd.concat(ward_frames)
+ward_df = mergeFk(ward_df, "raw_admission_id", "admission_id", "Admission")
+ward_df = registerIds(ward_df, "GeneralWardRecord", "ward_record_id")
+integrated_tables["GeneralWardRecord"] = ward_df[[
+    "ward_record_id", "admission_id", "record_datetime",
+    "follow_up_examinations", "medications_treatments",
+    "progress_notes", "additional_tests", "recovery_eval",
+]]
+
+# Source_ID_Mapping
+mapping_df = pd.concat(mapping_frames)
+mapping_df["mapping_id"] = list(range(1, len(mapping_df) + 1))
+integrated_tables["Source_ID_Mapping"] = mapping_df[[
+    "mapping_id", "entity_name", "source_code", "original_source_id", "global_id",
+]]
 
 print("\nTask 3 integration summary:")
 for tbl_name, table_df in integrated_tables.items():
     print(f"  {tbl_name}: {len(table_df)} rows")
-patient_mapping_count = sum(1 for r in identifier_mapping_rows if r["entity_name"] == "Patient")
-print("Merged duplicate patient records:", patient_mapping_count - len(integrated_tables["Patient"]))
+patient_mappings = mapping_df[mapping_df["entity_name"] == "Patient"]
+print("Merged duplicate patient records:", len(patient_mappings) - len(integrated_tables["Patient"]))
 print("Uncertain patient match pairs:", len(integrated_tables["Uncertain_Patient_Match"]))
