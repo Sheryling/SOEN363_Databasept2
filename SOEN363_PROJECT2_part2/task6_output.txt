@@ -1,0 +1,242 @@
+==========================================================================================
+6.1  Integrated patient and admission counts by source and continent
+Rows returned: 5
+------------------------------------------------------------------------------------------
+source_code      continent  patients  patients_with_admissions  admissions
+          A  North America       236                       228         434
+          B         Europe       242                       236         446
+          C           Asia       232                       227         427
+          D         Africa       247                       237         465
+      TOTAL All continents       933                       904        1772
+
+==========================================================================================
+6.2  Admission counts by standardized admission type across continents
+Rows returned: 12
+------------------------------------------------------------------------------------------
+    continent admission_type  admissions  pct_of_continent
+       Africa      Emergency         306              65.8
+       Africa         Urgent          83              17.8
+       Africa       Elective          76              16.3
+         Asia      Emergency         261              61.1
+         Asia         Urgent         101              23.7
+         Asia       Elective          65              15.2
+       Europe      Emergency         275              61.7
+       Europe         Urgent          96              21.5
+       Europe       Elective          75              16.8
+North America      Emergency         265              61.1
+North America         Urgent          92              21.2
+North America       Elective          77              17.7
+
+==========================================================================================
+6.3  Most frequently assigned primary ICD-9 diagnoses by continent
+Rows returned: 5
+------------------------------------------------------------------------------------------
+    continent  rnk icd9_code                                     official_title  times_assigned
+       Africa    1    786.50                            Chest pain, unspecified              18
+         Asia    1    415.19            Other pulmonary embolism and infarction              16
+       Europe    1    410.71 Subendocardial infarction, initial episode of care              16
+North America    1     428.0              Congestive heart failure, unspecified              15
+North America    1    786.50                            Chest pain, unspecified              15
+
+==========================================================================================
+6.4  Average completed admission duration by continent
+Rows returned: 4
+------------------------------------------------------------------------------------------
+    continent  completed_admissions  avg_days  min_days  max_days
+North America                   424      6.76      0.86     49.68
+       Europe                   434      6.61      0.81     25.42
+         Asia                   407      6.33      0.90     24.26
+       Africa                   442      6.13      0.85     26.80
+
+==========================================================================================
+Q1: Patients admitted as Emergency who received a High-priority triage
+Rows returned: 388
+------------------------------------------------------------------------------------------
+ patient_id       full_name  admission_id  admission_datetime continent
+        728   Nomvula Phiri          1373 2024-01-05 16:25:00    Africa
+        869   Thabo Dlamini          1668 2024-01-15 06:07:00    Africa
+        765  Nomvula Diallo          1469 2024-01-20 07:33:00    Africa
+        844   Amara Tadesse          1613 2024-01-29 19:25:00    Africa
+        723     Ama Khumalo          1359 2024-02-29 07:56:00    Africa
+        798    Ayana Mensah          1529 2024-03-07 11:56:00    Africa
+        927   Lwazi Adeyemi          1754 2024-03-26 08:25:00    Africa
+        873   Naledi Okafor          1674 2024-04-02 19:00:00    Africa
+        913 Thandiwe Ndlovu          1731 2024-04-17 02:58:00    Africa
+        902    Sipho Diallo          1715 2024-05-08 07:41:00    Africa
+        793  Adaeze Achieng          1517 2024-05-12 03:33:00    Africa
+        831   Tendai Okafor          1589 2024-05-22 22:46:00    Africa
+        722        Nia Osei          1356 2024-05-23 10:12:00    Africa
+        711   Tendai Ndlovu          1333 2024-05-27 07:44:00    Africa
+        930 Thandiwe Diallo          1766 2024-05-30 14:41:00    Africa
+... (373 more rows)
+
+==========================================================================================
+Q2: Patients admitted more than 3 times (with the continents they were admitted in)
+Rows returned: 107
+------------------------------------------------------------------------------------------
+ patient_id      full_name  total_admissions    continents
+        131   Amelia Brown                 6 North America
+        153    Emma Wilson                 6 North America
+        162    Amelia King                 6 North America
+        169     Ava Thomas                 6 North America
+        419    Pablo Petit                 6        Europe
+        433  Julia Bianchi                 6        Europe
+        675 Rahul Watanabe                 6          Asia
+        711  Tendai Ndlovu                 6        Africa
+        737  Kwame Sithole                 6        Africa
+        830   Ayana Naidoo                 6        Africa
+        929    Ama Sithole                 6        Africa
+          4     Mason King                 5 North America
+         28  Samuel Thomas                 5 North America
+         44    Mason White                 5 North America
+         50  Harper Gagnon                 5 North America
+... (92 more rows)
+
+==========================================================================================
+Q3: Discharged admissions with no surgical procedure
+Rows returned: 1124
+------------------------------------------------------------------------------------------
+ patient_id            full_name  admission_id  admission_datetime  discharge_datetime continent
+        728        Nomvula Phiri          1373 2024-01-05 16:25:00 2024-01-13 17:46:00    Africa
+        761         Juma Dlamini          1463 2024-01-05 17:25:00 2024-01-09 12:05:00    Africa
+        830         Ayana Naidoo          1582 2024-01-06 11:48:00 2024-01-11 13:37:00    Africa
+        749 Makena Van Der Merwe          1438 2024-01-14 05:25:00 2024-01-19 00:18:00    Africa
+        876          Nia Achieng          1678 2024-01-17 10:56:00 2024-01-26 01:27:00    Africa
+        765       Nomvula Diallo          1469 2024-01-20 07:33:00 2024-01-27 08:45:00    Africa
+        721       Lerato Sithole          1355 2024-01-20 14:48:00 2024-01-25 09:22:00    Africa
+        840        Lwazi Sithole          1607 2024-01-24 16:33:00 2024-01-26 02:24:00    Africa
+        750         Zanele Nkosi          1439 2024-01-30 06:07:00 2024-01-31 23:36:00    Africa
+        836         Nomvula Osei          1600 2024-02-06 06:48:00 2024-02-07 18:40:00    Africa
+        762         Zuri Sithole          1464 2024-02-11 22:12:00 2024-02-17 08:59:00    Africa
+        864       Lwazi Mahlangu          1657 2024-02-18 14:07:00 2024-02-27 18:20:00    Africa
+        851        Kagiso Diallo          1628 2024-02-19 15:07:00 2024-02-23 20:12:00    Africa
+        848          Ama Khumalo          1621 2024-02-23 16:48:00 2024-03-02 04:54:00    Africa
+        723          Ama Khumalo          1359 2024-02-29 07:56:00 2024-03-04 23:17:00    Africa
+... (1109 more rows)
+
+==========================================================================================
+Q4: Patients who had both a surgical procedure and a radiology exam in the same admission
+Rows returned: 227
+------------------------------------------------------------------------------------------
+ patient_id     full_name continents
+        246  Leon Schmidt     Africa
+        503  Arjun Rahman     Africa
+        700 Bongani Nkosi     Africa
+        701 Adaeze Okafor     Africa
+        702 Chinedu Kamau     Africa
+        703 Adaeze Okafor     Africa
+        704   Nia Dlamini     Africa
+        708 Ayana Kariuki     Africa
+        717  Juma Kariuki     Africa
+        719 Amara Achieng     Africa
+        727   Kwame Kamau     Africa
+        733   Ayana Botha     Africa
+        737 Kwame Sithole     Africa
+        740      Yaw Osei     Africa
+        748 Palesa Naidoo     Africa
+... (212 more rows)
+
+==========================================================================================
+Q5: ICU or CCU stays longer than 7 days
+Rows returned: 80
+------------------------------------------------------------------------------------------
+ patient_id       full_name unit_type      entry_datetime       exit_datetime  length_days     continent
+        381 Oliver Kowalski       ICU 2025-04-01 21:48:00 2025-04-17 20:43:00        15.95        Europe
+        478  Siti Wongsakul       CCU 2026-03-10 23:25:00 2026-03-26 21:24:00        15.92          Asia
+        335     Inès Dubois       ICU 2025-08-25 04:54:00 2025-09-10 00:08:00        15.80        Europe
+        241      Eva Martin       ICU 2024-01-28 01:10:00 2024-02-12 16:17:00        15.63        Europe
+         81   Abigail Brown       ICU 2025-02-28 14:45:00 2025-03-16 04:35:00        15.58 North America
+        307    Chiara Weber       CCU 2024-02-26 04:00:00 2024-03-12 13:29:00        15.40        Europe
+        379    Lukas Martin       ICU 2024-09-11 09:47:00 2024-09-26 19:06:00        15.39        Europe
+        716      Kofi Banda       CCU 2024-07-18 23:15:00 2024-08-03 08:35:00        15.39        Africa
+        217    Amelia Smith       CCU 2026-04-20 16:50:00 2026-05-05 23:24:00        15.27 North America
+        172    Grace Wilson       ICU 2024-04-22 23:05:00 2024-05-08 04:06:00        15.21 North America
+        516       Kenji Lee       CCU 2025-06-29 11:53:00 2025-07-14 11:34:00        14.99          Asia
+        929     Ama Sithole       ICU 2025-01-28 05:53:00 2025-02-12 02:04:00        14.84        Africa
+        187   Benjamin King       ICU 2024-04-06 19:20:00 2024-04-21 13:37:00        14.76 North America
+        869   Thabo Dlamini       ICU 2024-01-15 13:04:00 2024-01-30 07:05:00        14.75        Africa
+        255    Nora Bianchi       ICU 2024-01-11 18:53:00 2024-01-26 04:44:00        14.41        Europe
+... (65 more rows)
+
+==========================================================================================
+Q6: Number of admissions per patient (patients with 0 admissions included)
+Rows returned: 933
+------------------------------------------------------------------------------------------
+ patient_id      full_name  num_admissions    continents
+        131   Amelia Brown               6 North America
+        153    Emma Wilson               6 North America
+        162    Amelia King               6 North America
+        169     Ava Thomas               6 North America
+        419    Pablo Petit               6        Europe
+        433  Julia Bianchi               6        Europe
+        675 Rahul Watanabe               6          Asia
+        711  Tendai Ndlovu               6        Africa
+        737  Kwame Sithole               6        Africa
+        830   Ayana Naidoo               6        Africa
+        929    Ama Sithole               6        Africa
+          4     Mason King               5 North America
+         28  Samuel Thomas               5 North America
+         44    Mason White               5 North America
+         50  Harper Gagnon               5 North America
+... (918 more rows)
+
+==========================================================================================
+Q7: Patients who came in through the Emergency Department and stayed in ICU or CCU (same admission)
+Rows returned: 227
+------------------------------------------------------------------------------------------
+ patient_id       full_name continents
+         13  Olivia Jackson     Africa
+         25    Mia Anderson     Africa
+        485         Yuki Li     Africa
+        705   Ayana Tadesse     Africa
+        711   Tendai Ndlovu     Africa
+        714    Thabo Naidoo     Africa
+        716      Kofi Banda     Africa
+        725   Lerato Mwangi     Africa
+        730      Kofi Banda     Africa
+        732  Adaeze Mokoena     Africa
+        738     Lerato Moyo     Africa
+        740        Yaw Osei     Africa
+        745 Naledi Mahlangu     Africa
+        748   Palesa Naidoo     Africa
+        751      Musa Kamau     Africa
+... (212 more rows)
+
+==========================================================================================
+Q8: Most assigned primary diagnosis among admissions with an ICU or CCU stay
+Rows returned: 1
+------------------------------------------------------------------------------------------
+icd9_code                        official_title  times_assigned
+    428.0 Congestive heart failure, unspecified              30
+
+==========================================================================================
+Q9: Average length of stay per critical care unit type (MICU, SICU, ICU, CCU)
+Rows returned: 4
+------------------------------------------------------------------------------------------
+unit_type  stays  closed_stays  avg_length_days
+     MICU    162           160             5.51
+      ICU    240           238             5.48
+      CCU    122           122             5.37
+     SICU     66            64             3.85
+
+==========================================================================================
+Q10: Patients who had a surgical procedure before entering the ICU or CCU (same admission)
+Rows returned: 35
+------------------------------------------------------------------------------------------
+ patient_id       full_name  procedure_datetime unit_type      entry_datetime continent
+        788    Fatima Botha 2024-07-10 05:07:00       CCU 2024-07-10 08:36:00    Africa
+        913 Thandiwe Ndlovu 2024-07-23 17:34:00       ICU 2024-07-23 19:45:00    Africa
+        740        Yaw Osei 2024-08-02 01:34:00       CCU 2024-08-02 04:56:00    Africa
+        824  Tendai Achieng 2025-02-07 20:26:00       ICU 2025-02-07 22:33:00    Africa
+        824  Tendai Achieng 2025-02-07 20:26:00       CCU 2025-02-12 13:03:00    Africa
+        911    Abebe Mwangi 2025-07-22 02:21:00       ICU 2025-07-22 05:57:00    Africa
+        797    Amara Naidoo 2025-09-28 12:40:00       CCU 2025-09-28 16:15:00    Africa
+        792    Makena Banda 2025-11-12 17:37:00       ICU 2025-11-12 20:19:00    Africa
+        886   Tendai Mensah 2026-10-21 00:27:00       ICU 2026-10-21 02:46:00    Africa
+        495    Priya Suzuki 2024-02-04 07:51:00       CCU 2024-02-04 09:52:00      Asia
+        501    Hiroshi Chen 2024-04-25 03:07:00       ICU 2024-04-25 06:24:00      Asia
+        681      Malee Sato 2024-12-03 18:13:00       ICU 2024-12-03 21:43:00      Asia
+        548      Aiko Zhang 2024-12-22 00:01:00       CCU 2024-12-22 02:08:00      Asia
+        697        Jun Chen 2025-08-09 21:57:00       CCU 2025-08-10 00:17:00      Asia
+        379    Lukas Martin 2024-09-11 06:22:00       ICU 2024-09-11 09:47:00    Europe
+... (20 more rows)
