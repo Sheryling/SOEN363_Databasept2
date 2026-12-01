@@ -64,7 +64,9 @@ CREATE TABLE Admission(
     CHECK (admission_source IN ('Emergency Department', 'Clinic', 'Physician Referral',
                                 'Transfer from Another Hospital')),
     CHECK (admission_status IN ('Admitted', 'Discharged', 'Transferred', 'Deceased')),
-    CHECK (discharge_datetime IS NULL OR discharge_datetime > admission_datetime)
+    CHECK (discharge_datetime IS NULL OR discharge_datetime > admission_datetime),
+    CHECK (condition_on_arrival IN ('Critical', 'Serious', 'Fair', 'Stable')),
+    CHECK ((admission_status = 'Admitted') = (discharge_datetime IS NULL))
 );
 
 CREATE TABLE TriageAssessment(
@@ -163,7 +165,8 @@ CREATE TABLE RadiologyExamination(
     rad_tech_id INTEGER REFERENCES Healthcare_Professional(staff_id),
     exam_status VARCHAR(20) NOT NULL,
     image_link VARCHAR(255),
-    CHECK (exam_status IN ('Pending', 'Completed', 'Cancelled'))
+    CHECK (exam_status IN ('Pending', 'Completed', 'Cancelled')),
+    CHECK (exam_type IN ('CT', 'MRI', 'X-Ray', 'Ultrasound'))
 );
 
 CREATE TABLE RadiologyReport(
